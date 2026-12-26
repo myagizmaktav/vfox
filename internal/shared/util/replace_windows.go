@@ -55,7 +55,7 @@ const readRetryTimeout = 2 * time.Second
 
 // ReadReplacedFile reads path the way os.ReadFile does, with two differences
 // that let vfox processes take turns on a file that RenameReplace replaces, such
-// as env-state.json and config.yaml.
+// as env-state.json, config.yaml and .vfox.toml.
 //
 // It opens the file with FILE_SHARE_DELETE as well, which os.ReadFile leaves
 // out, so a writer can rename its new file over it while this process reads the
@@ -68,6 +68,17 @@ const readRetryTimeout = 2 * time.Second
 // is tried again with a short, jittered pause until readRetryTimeout has
 // passed (#957). A missing file is reported at once.
 func ReadReplacedFile(path string) ([]byte, error) {
+	file, err := OpenReplacedFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	return io.ReadAll(file)
+}
+
+// OpenReplacedFile is the open of ReadReplacedFile, for a caller that does not
+// read the whole file at once.
+func OpenReplacedFile(path string) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
@@ -78,9 +89,7 @@ func ReadReplacedFile(path string) ([]byte, error) {
 			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 			nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
 		if err == nil {
-			file := os.NewFile(uintptr(handle), path)
-			defer func() { _ = file.Close() }()
-			return io.ReadAll(file)
+			return os.NewFile(uintptr(handle), path), nil
 		}
 		if !openMayBeBusy(err) || !time.Now().Before(deadline) {
 			return nil, &os.PathError{Op: "open", Path: path, Err: err}

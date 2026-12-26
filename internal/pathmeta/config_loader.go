@@ -19,7 +19,9 @@
 package pathmeta
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"slices"
 
@@ -36,6 +38,7 @@ var ConfigFileNames = []string{
 // LoadConfig loads the config file from the specified directory
 // Priority: .vfox.toml > vfox.toml > .tool-versions
 // If .tool-versions is read, it will be automatically saved as .vfox.toml (without deleting the original file)
+// That needs no lock: it only creates the file, and never replaces one that another process saved meanwhile.
 // .tool-versions is only a source: the returned config always saves to a TOML file,
 // even when nothing was migrated or .vfox.toml could not be written.
 // pathmeta is not aware of scope, the caller should set it
@@ -47,7 +50,14 @@ func LoadConfig(dir string) (*VfoxToml, error) {
 
 	// If .tool-versions was read, automatically migrate to .vfox.toml (silent)
 	if isToolVersionsFile(config.Path) {
-		if err := migrateToVfoxToml(config, dir); err != nil {
+		err := migrateToVfoxToml(config, dir)
+		if errors.Is(err, fs.ErrExist) {
+			// Another process created the .vfox.toml since loadConfigInternal
+			// looked for it, and may have changed the selections in it.
+			if config, err = loadConfigInternal(dir); err != nil {
+				return nil, err
+			}
+		} else if err != nil {
 			logger.Debugf("Failed to migrate .tool-versions to .vfox.toml: %v", err)
 			// Migration failure doesn't block the flow, return in-memory config
 		}
@@ -135,8 +145,9 @@ func isToolVersionsFile(path string) bool {
 
 // migrateToVfoxToml migrates the config to .vfox.toml
 // After reading .tool-versions, it's automatically saved as .vfox.toml (without deleting the original file)
+// A .vfox.toml that exists by now stays as it is, and the error is fs.ErrExist.
 func migrateToVfoxToml(config *VfoxToml, dir string) error {
-	if !isToolVersionsFile(config.Path) {
+	if !isToolVersionsFile(config.Path) || config.IsEmpty() {
 		return nil
 	}
 
@@ -144,7 +155,7 @@ func migrateToVfoxToml(config *VfoxToml, dir string) error {
 	tomlPath := filepath.Join(dir, ".vfox.toml")
 
 	// Save as .vfox.toml
-	if err := config.SaveToPath(tomlPath); err != nil {
+	if err := config.write(tomlPath, true); err != nil {
 		return err
 	}
 
